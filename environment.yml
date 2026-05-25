@@ -1,0 +1,18 @@
+name: medreadmission
+channels:
+  - conda-forge
+dependencies:
+  - python=3.10
+  - numpy
+  - scipy
+  - pandas
+  - scikit-learn
+  - joblib
+  - tqdm
+  - pip
+  - pip:
+      - torch
+      - transformers
+      - sentence-transformers
+      - accelerate
+

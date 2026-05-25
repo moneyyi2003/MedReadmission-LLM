@@ -1,0 +1,13 @@
+numpy>=1.24
+scipy>=1.10
+pandas>=2.0
+scikit-learn>=1.3
+joblib>=1.3
+tqdm>=4.66
+
+# Optional for later deep text/embedding experiments:
+torch>=2.1
+transformers>=4.40
+sentence-transformers>=2.7
+accelerate>=0.29
+

@@ -1,0 +1,10 @@
+.DS_Store
+__pycache__/
+*.pyc
+.git/
+mimic-iv-3.1/
+mimic-iv-note-deidentified-free-text-clinical-notes-2.2/
+data/processed_smoke*/
+data/processed/.chunks/
+runs/*
+models/*

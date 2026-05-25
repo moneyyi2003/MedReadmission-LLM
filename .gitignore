@@ -1,0 +1,34 @@
+# macOS and editor metadata
+.DS_Store
+*.swp
+*.swo
+.vscode/
+.idea/
+
+# Python caches and local environments
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.venv/
+venv/
+env/
+
+# MIMIC-IV source data. These files require credentialed access and must not be redistributed.
+mimic-iv-*/
+mimic-iv-note-deidentified-free-text-clinical-notes-*/
+
+# Derived datasets and local artifacts
+data/
+models/
+
+# Training outputs can be large; keep checked-in markdown summaries only.
+runs/**
+!runs/
+!runs/*.md
+
+# Logs and temporary files
+*.log
+*.tmp
+*.bak
