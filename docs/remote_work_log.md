@@ -303,3 +303,199 @@ Planned runs:
 | `clinicalbert_chunk_attention_8x256_ce_unweighted` | Increase note coverage density with 8 shorter word windows. |
 | `clinicalbert_chunk_attention_4x512_ce_unweighted` | Give each chunk a longer 512-token ClinicalBERT context. |
 | `clinicalbert_chunk_meanmax_6x256_ce_unweighted` | Test a non-parametric mean+max pooling alternative to attention. |
+
+### Follow-Up Chunk-Pooling Sweep Completed
+
+- The 2026-05-25 sweep completed all three runs.
+- Best follow-up run:
+  `clinicalbert_chunk_attention_8x256_ce_unweighted`.
+- Best checkpoint:
+  `models/clinicalbert_chunk_attention_8x256_ce_unweighted/best`.
+
+| Run | Best Epoch | Val AUPRC | Val AUROC | Test AUPRC | Test AUROC | Test F1 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `clinicalbert_chunk_attention_8x256_ce_unweighted` | 2 | 0.4614 | 0.7367 | 0.4703 | 0.7373 | 0.2381 |
+| `clinicalbert_chunk_meanmax_6x256_ce_unweighted` | 2 | 0.4462 | 0.7271 | 0.4586 | 0.7307 | 0.2834 |
+| `clinicalbert_chunk_attention_4x512_ce_unweighted` | 2 | 0.4412 | 0.7244 | 0.4553 | 0.7275 | 0.2019 |
+
+Interpretation:
+
+- Increasing coverage from 6 to 8 chunks improved AUPRC substantially.
+- Longer 512-token chunks with only 4 coverage points did not help, suggesting
+  note-region coverage matters more than per-chunk context length for this
+  task.
+- `mean_max` pooling improved F1 compared with attention but did not beat
+  attention on validation AUPRC.
+
+Compared with the previous best
+`clinicalbert_chunk_attention_6x256_ce_unweighted`:
+
+- Val AUPRC: +0.0170.
+- Test AUPRC: +0.0082.
+- Test AUROC: +0.0062.
+
+### Second Follow-Up Sweep Started
+
+Started a new sequential sweep on physical GPUs 4 and 7 to try to improve
+beyond `clinicalbert_chunk_attention_8x256_ce_unweighted`.
+
+- Queue script:
+  `scripts/run_chunk_pooling_sweep_20260526.sh`.
+- Sweep log:
+  `runs/chunk_pooling_sweep_20260526/sweep.log`.
+
+Planned runs:
+
+| Run | Purpose |
+| --- | --- |
+| `clinicalbert_chunk_attention_10x256_ce_unweighted` | Test whether even denser note coverage improves beyond 8 chunks. |
+| `clinicalbert_chunk_attention_8x256_lr1e5_ce_unweighted` | Reduce learning rate to see whether epoch-3 overfitting softens. |
+| `clinicalbert_chunk_attention_8x256_dropout02_ce_unweighted` | Increase classifier/dropout regularization around the current best setup. |
+
+### Second Follow-Up Sweep Partial Result
+
+- `clinicalbert_chunk_attention_10x256_ce_unweighted` completed and became the
+  new best run.
+- Best checkpoint:
+  `models/clinicalbert_chunk_attention_10x256_ce_unweighted/best`.
+
+| Run | Best Epoch | Val AUPRC | Val AUROC | Test AUPRC | Test AUROC | Test F1 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `clinicalbert_chunk_attention_10x256_ce_unweighted` | 2 | 0.4653 | 0.7394 | 0.4765 | 0.7406 | 0.2452 |
+| `clinicalbert_chunk_attention_8x256_ce_unweighted` | 2 | 0.4614 | 0.7367 | 0.4703 | 0.7373 | 0.2381 |
+
+Compared with `clinicalbert_chunk_attention_8x256_ce_unweighted`:
+
+- Val AUPRC: +0.0039.
+- Test AUPRC: +0.0062.
+- Test AUROC: +0.0033.
+
+The 8x256 low-learning-rate run is still active. A separate follow-up queue was
+prepared to run after the current sweep completes.
+
+Update:
+
+- `clinicalbert_chunk_attention_8x256_lr1e5_ce_unweighted` completed.
+- Best epoch was 2, with val AUPRC 0.4576, test AUPRC 0.4674, and test AUROC
+  0.7341.
+- This did not beat either `10x256` or the original `8x256`, so lowering the
+  learning rate is not the next best direction.
+- `clinicalbert_chunk_attention_8x256_dropout02_ce_unweighted` is running. At
+  epoch 2 it reached val AUPRC 0.4604 and test AUPRC 0.4704, close to but not
+  above the original `8x256`, and below `10x256`.
+
+Update:
+
+- `clinicalbert_chunk_attention_8x256_dropout02_ce_unweighted` completed.
+- Best epoch was 2, with val AUPRC 0.4604, test AUPRC 0.4704, and test AUROC
+  0.7369.
+- It did not beat `clinicalbert_chunk_attention_10x256_ce_unweighted`.
+- The section-aware queue has started
+  `clinicalbert_chunk_section_attention_10x256_ce_unweighted`.
+
+For future ensemble and error-analysis work, `scripts/train_transformer_chunk_pooling_classifier.py`
+now writes best-epoch and final validation/test prediction scores for runs that
+start after this change:
+
+- `predictions_best_val.csv`
+- `predictions_best_test.csv`
+- `predictions_final_val.csv`
+- `predictions_final_test.csv`
+
+## 2026-05-27
+
+### Overnight Status
+
+- `clinicalbert_chunk_attention_8x256_dropout02_ce_unweighted` completed and
+  did not beat `clinicalbert_chunk_attention_10x256_ce_unweighted`.
+- The section-aware queue started
+  `clinicalbert_chunk_section_attention_10x256_ce_unweighted`.
+- Early section-aware results were below the uniform 10x256 baseline:
+
+| Run | Epoch | Val AUPRC | Test AUPRC | Test AUROC |
+| --- | ---: | ---: | ---: | ---: |
+| `clinicalbert_chunk_section_attention_10x256_ce_unweighted` | 1 | 0.4215 | 0.4337 | 0.7180 |
+| `clinicalbert_chunk_section_attention_10x256_ce_unweighted` | 2 | 0.4398 | 0.4556 | 0.7275 |
+| `clinicalbert_chunk_attention_10x256_ce_unweighted` | 2 | 0.4653 | 0.4765 | 0.7406 |
+
+Interpretation:
+
+- The simple section-anchor heuristic appears worse than uniform coverage, at
+  least for 10 chunks. Continue the queued section/12x experiments for a clean
+  comparison, but the strongest direction remains uniform dense coverage.
+
+### Additional Follow-Up Queue Started
+
+Started another wait-queue that will run after the seed/dropout queue finishes.
+
+- Queue script:
+  `scripts/run_chunk_pooling_sweep_20260527.sh`.
+- Sweep log:
+  `runs/chunk_pooling_sweep_20260527/sweep.log`.
+
+Planned runs:
+
+| Run | Purpose |
+| --- | --- |
+| `clinicalbert_chunk_attnmeanmax_10x256_ce_unweighted` | Combine attention, mean, and max pooling at the current best 10x256 setting. |
+| `clinicalbert_chunk_attention_10x256_words160_ce_unweighted` | Test narrower word windows with less token truncation. |
+| `clinicalbert_chunk_attention_10x256_words240_ce_unweighted` | Test wider word windows with more local context per chunk. |
+
+### Section-Aware Follow-Up Queue Started
+
+- Added section-aware chunk selection to
+  `scripts/train_transformer_chunk_pooling_classifier.py` with
+  `--chunk-selection section_uniform`.
+- Default selection remains `uniform`, so existing runs are unchanged.
+- Queue script:
+  `scripts/run_chunk_pooling_sweep_20260526b.sh`.
+- The script waits for the active 2026-05-26 sweep to finish, then runs:
+
+| Run | Purpose |
+| --- | --- |
+| `clinicalbert_chunk_section_attention_10x256_ce_unweighted` | Combine 10-chunk coverage with section anchors around hospital course, meds, follow-up, and disposition. |
+| `clinicalbert_chunk_section_attention_8x256_ce_unweighted` | Test whether section anchors help at the previous 8-chunk size. |
+| `clinicalbert_chunk_attention_12x256_ce_unweighted` | Test whether uniform coverage continues improving beyond 10 chunks. |
+
+### Latest Remote Results
+
+Checked on 2026-05-27. The best completed run is now:
+
+- `clinicalbert_chunk_attnmeanmax_12x256_ce_unweighted`
+- Best checkpoint:
+  `models/clinicalbert_chunk_attnmeanmax_12x256_ce_unweighted/best`.
+
+Top completed chunk-pooling runs:
+
+| Run | Best Epoch | Val AUPRC | Val AUROC | Val F1 | Test AUPRC | Test AUROC | Test F1 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `clinicalbert_chunk_attnmeanmax_12x256_ce_unweighted` | 2 | 0.4727 | 0.7420 | 0.3136 | 0.4800 | 0.7428 | 0.3252 |
+| `clinicalbert_chunk_attention_14x256_ce_unweighted` | 2 | 0.4704 | 0.7421 | 0.3446 | 0.4788 | 0.7417 | 0.3570 |
+| `clinicalbert_chunk_attention_12x256_ce_unweighted` | 2 | 0.4678 | 0.7404 | 0.3451 | 0.4749 | 0.7405 | 0.3597 |
+| `clinicalbert_chunk_attention_10x256_dropout02_ce_unweighted` | 2 | 0.4672 | 0.7401 | 0.3466 | 0.4757 | 0.7402 | 0.3575 |
+| `clinicalbert_chunk_attention_10x256_seed2027_ce_unweighted` | 2 | 0.4668 | 0.7392 | 0.3445 | 0.4775 | 0.7405 | 0.3543 |
+| `clinicalbert_chunk_attention_10x256_ce_unweighted` | 2 | 0.4653 | 0.7394 | 0.2325 | 0.4765 | 0.7406 | 0.2452 |
+
+Compared with the earlier `10x256` best:
+
+- Val AUPRC: +0.0074.
+- Test AUPRC: +0.0035.
+- Test AUROC: +0.0022.
+- Test F1: +0.0800.
+
+Interpretation:
+
+- Dense uniform coverage still dominates the section-aware heuristic.
+- Going from 10 to 12-14 chunks improves validation AUPRC.
+- Combining attention, mean, and max pooling at 12 chunks is the strongest
+  completed configuration so far.
+
+Active remote work:
+
+- 4/7 GPUs are running `clinicalbert_chunk_attention_10x256_seed2028_ce_unweighted`.
+- 2/3 GPUs are running `clinicalbert_chunk_attention_12x256_seed2027_ce_unweighted`.
+- `scripts/run_chunk_pooling_sweep_20260527.sh` is waiting for the 10x seed
+  queue, then will run 10x attention+mean+max and word-window ablations.
+- `scripts/run_chunk_pooling_sweep_20260527b.sh` used free GPUs 2/3 because
+  GPUs 4/7 were occupied, and already completed 14x attention and 12x
+  attention+mean+max before starting the 12x seed run.
