@@ -5,7 +5,9 @@ import argparse
 import csv
 import gzip
 import json
+import re
 import sys
+from collections.abc import Iterable
 from pathlib import Path
 
 import numpy as np
@@ -26,17 +28,104 @@ from medreadmission.paths import MODELS_DIR, RUNS_DIR
 csv.field_size_limit(sys.maxsize)
 
 
-def split_note_chunks(words: list[str], num_chunks: int, chunk_words: int) -> tuple[list[str], list[int]]:
+DEFAULT_SECTION_KEYWORDS = [
+    "brief hospital course",
+    "hospital course",
+    "discharge medications",
+    "discharge medication",
+    "medications on admission",
+    "discharge instructions",
+    "followup instructions",
+    "follow-up instructions",
+    "follow up",
+    "followup",
+    "discharge disposition",
+    "disposition",
+    "discharge condition",
+    "pertinent results",
+]
+
+
+def word_start_offsets(text: str) -> list[int]:
+    return [match.start() for match in re.finditer(r"\S+", text)]
+
+
+def section_word_indices(text: str, starts: list[int], keywords: list[str]) -> list[int]:
+    if not text or not starts:
+        return []
+    lowered = text.lower()
+    indices = []
+    for keyword in keywords:
+        keyword = keyword.strip().lower()
+        if not keyword:
+            continue
+        pattern = re.compile(r"\b" + re.escape(keyword).replace(r"\ ", r"\s+") + r"\b")
+        for match in pattern.finditer(lowered):
+            idx = int(np.searchsorted(starts, match.start(), side="right") - 1)
+            indices.append(max(0, idx))
+    return sorted(set(indices))
+
+
+def ordered_unique_starts(starts: list[int], max_start: int, min_gap: int) -> list[int]:
+    selected = []
+    for start in starts:
+        start = max(0, min(int(start), max_start))
+        if all(abs(start - existing) >= min_gap for existing in selected):
+            selected.append(start)
+    return sorted(selected)
+
+
+def uniform_starts(num_words: int, num_chunks: int, chunk_words: int) -> list[int]:
+    max_start = max(0, num_words - chunk_words)
+    return np.linspace(0, max_start, num_chunks).round().astype(int).tolist()
+
+
+def chunk_starts(
+    text: str,
+    words: list[str],
+    num_chunks: int,
+    chunk_words: int,
+    chunk_selection: str,
+    section_keywords: list[str],
+) -> list[int]:
+    max_start = len(words) - chunk_words
+    if chunk_selection == "uniform":
+        return uniform_starts(len(words), num_chunks, chunk_words)
+
+    if chunk_selection == "section_uniform":
+        starts = word_start_offsets(text)
+        section_indices = section_word_indices(text, starts, section_keywords)
+        section_starts = [idx - chunk_words // 5 for idx in section_indices]
+        anchored = [0, max_start] + section_starts
+        min_gap = max(1, chunk_words // 3)
+        selected = ordered_unique_starts(anchored, max_start, min_gap)
+        if len(selected) < num_chunks:
+            selected = ordered_unique_starts(
+                selected + uniform_starts(len(words), num_chunks * 2, chunk_words),
+                max_start,
+                min_gap,
+            )
+        return selected[:num_chunks]
+
+    raise ValueError(f"Unsupported chunk selection: {chunk_selection}")
+
+
+def split_note_chunks(
+    text: str,
+    num_chunks: int,
+    chunk_words: int,
+    chunk_selection: str,
+    section_keywords: list[str],
+) -> tuple[list[str], list[int]]:
+    words = text.split()
     if not words:
         return [""] * num_chunks, [0] * num_chunks
     if len(words) <= chunk_words:
         return [" ".join(words)] + [""] * (num_chunks - 1), [1] + [0] * (num_chunks - 1)
 
-    max_start = len(words) - chunk_words
-    starts = np.linspace(0, max_start, num_chunks).round().astype(int).tolist()
     unique_starts = []
     seen = set()
-    for start in starts:
+    for start in chunk_starts(text, words, num_chunks, chunk_words, chunk_selection, section_keywords):
         if start not in seen:
             unique_starts.append(start)
             seen.add(start)
@@ -58,6 +147,8 @@ class ChunkReadmissionDataset(Dataset):
         num_chunks: int,
         chunk_words: int,
         chunk_max_length: int,
+        chunk_selection: str,
+        section_keywords: list[str],
     ):
         self.rows = rows
         self.tokenizer = tokenizer
@@ -65,13 +156,21 @@ class ChunkReadmissionDataset(Dataset):
         self.num_chunks = num_chunks
         self.chunk_words = chunk_words
         self.chunk_max_length = chunk_max_length
+        self.chunk_selection = chunk_selection
+        self.section_keywords = section_keywords
 
     def __len__(self):
         return len(self.rows)
 
     def __getitem__(self, idx: int):
         row = self.rows[idx]
-        chunks, chunk_mask = split_note_chunks(row["text"].split(), self.num_chunks, self.chunk_words)
+        chunks, chunk_mask = split_note_chunks(
+            row["text"],
+            self.num_chunks,
+            self.chunk_words,
+            self.chunk_selection,
+            self.section_keywords,
+        )
         encoded = self.tokenizer(
             chunks,
             truncation=True,
@@ -93,14 +192,14 @@ class ChunkPoolingBertClassifier(nn.Module):
         self.encoder = AutoModel.from_pretrained(model_name)
         self.pooling = pooling
         hidden = self.encoder.config.hidden_size
-        if pooling == "attention":
+        if pooling in {"attention", "attention_mean_max"}:
             self.attention = nn.Sequential(
                 nn.Linear(hidden, hidden),
                 nn.Tanh(),
                 nn.Dropout(dropout),
                 nn.Linear(hidden, 1),
             )
-            classifier_in = hidden
+            classifier_in = hidden * 3 if pooling == "attention_mean_max" else hidden
         elif pooling == "mean_max":
             self.attention = None
             classifier_in = hidden * 2
@@ -146,6 +245,15 @@ class ChunkPoolingBertClassifier(nn.Module):
             weights = torch.softmax(scores, dim=1).unsqueeze(-1)
             return (chunk_embeddings * weights).sum(dim=1)
 
+        if self.pooling == "attention_mean_max":
+            scores = self.attention(chunk_embeddings).squeeze(-1)
+            scores = scores.masked_fill(~chunk_mask, torch.finfo(scores.dtype).min)
+            weights = torch.softmax(scores, dim=1).unsqueeze(-1)
+            attention_pooled = (chunk_embeddings * weights).sum(dim=1)
+            mean_pooled = (chunk_embeddings * mask).sum(dim=1) / denom
+            max_pooled = chunk_embeddings.masked_fill(~chunk_mask.unsqueeze(-1), -1e4).max(dim=1).values
+            return torch.cat([attention_pooled, mean_pooled, max_pooled], dim=1)
+
         raise ValueError(f"Unsupported pooling mode: {self.pooling}")
 
     def forward(self, input_ids: torch.Tensor, attention_mask: torch.Tensor, chunk_mask: torch.Tensor):
@@ -163,7 +271,17 @@ def parse_args():
     parser.add_argument("--num-chunks", type=int, default=6)
     parser.add_argument("--chunk-words", type=int, default=320)
     parser.add_argument("--chunk-max-length", type=int, default=256)
-    parser.add_argument("--pooling", choices=["mean", "max", "mean_max", "attention"], default="attention")
+    parser.add_argument("--chunk-selection", choices=["uniform", "section_uniform"], default="uniform")
+    parser.add_argument(
+        "--section-keywords",
+        default="|".join(DEFAULT_SECTION_KEYWORDS),
+        help="Case-insensitive section keywords separated by '|', used by section_uniform chunk selection.",
+    )
+    parser.add_argument(
+        "--pooling",
+        choices=["mean", "max", "mean_max", "attention", "attention_mean_max"],
+        default="attention",
+    )
     parser.add_argument("--batch-size", type=int, default=20)
     parser.add_argument("--eval-batch-size", type=int, default=40)
     parser.add_argument("--epochs", type=int, default=3)
@@ -177,6 +295,12 @@ def parse_args():
     parser.add_argument("--num-workers", type=int, default=2)
     parser.add_argument("--seed", type=int, default=2026)
     parser.add_argument("--fp16", action="store_true")
+    parser.add_argument(
+        "--save-predictions",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Save validation/test probability scores for later ensembling and error analysis.",
+    )
     parser.add_argument(
         "--class-weight",
         choices=["balanced", "none"],
@@ -261,6 +385,31 @@ def evaluate(model, loader, device, loss_fn):
     return metrics
 
 
+@torch.no_grad()
+def predict_scores(model, loader, device):
+    model.eval()
+    labels, scores = [], []
+    for batch in loader:
+        input_ids = batch["input_ids"].to(device, non_blocking=True)
+        attention_mask = batch["attention_mask"].to(device, non_blocking=True)
+        chunk_mask = batch["chunk_mask"].to(device, non_blocking=True)
+        y = batch["labels"].to(device, non_blocking=True)
+        logits = model(input_ids=input_ids, attention_mask=attention_mask, chunk_mask=chunk_mask)
+        probs = torch.softmax(logits, dim=-1)[:, 1]
+        labels.extend(y.detach().cpu().numpy().tolist())
+        scores.extend(probs.detach().cpu().numpy().tolist())
+    return labels, scores
+
+
+def write_predictions(path: Path, rows: Iterable[dict], labels: list[int], scores: list[float]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("w", newline="", encoding="utf-8") as handle:
+        writer = csv.DictWriter(handle, fieldnames=["hadm_id", "label", "score"])
+        writer.writeheader()
+        for row, label, score in zip(rows, labels, scores):
+            writer.writerow({"hadm_id": row["hadm_id"], "label": int(label), "score": float(score)})
+
+
 def save_checkpoint(model, tokenizer, path: Path, args, best_record: dict) -> None:
     path.mkdir(parents=True, exist_ok=True)
     model_to_save = model.module if isinstance(model, torch.nn.DataParallel) else model
@@ -315,11 +464,13 @@ def main():
                 "num_chunks": args.num_chunks,
                 "chunk_words": args.chunk_words,
                 "chunk_max_length": args.chunk_max_length,
+                "chunk_selection": args.chunk_selection,
                 "pooling": args.pooling,
             }
         ),
         flush=True,
     )
+    section_keywords = [item.strip() for item in args.section_keywords.split("|") if item.strip()]
 
     datasets = {
         split: ChunkReadmissionDataset(
@@ -329,6 +480,8 @@ def main():
             num_chunks=args.num_chunks,
             chunk_words=args.chunk_words,
             chunk_max_length=args.chunk_max_length,
+            chunk_selection=args.chunk_selection,
+            section_keywords=section_keywords,
         )
         for split, split_rows in rows.items()
     }
@@ -413,6 +566,10 @@ def main():
             best_val_auprc = val_metrics["auprc"]
             best_record = record
             save_checkpoint(model, tokenizer, model_dir / "best", args, best_record)
+            if args.save_predictions:
+                for split in ["val", "test"]:
+                    labels, scores = predict_scores(model, loaders[split], device)
+                    write_predictions(run_dir / f"predictions_best_{split}.csv", rows[split], labels, scores)
 
     summary = {
         "args": vars(args),
@@ -423,6 +580,10 @@ def main():
         "best_model_dir": str(model_dir / "best"),
     }
     write_json(run_dir / "metrics.json", summary)
+    if args.save_predictions:
+        for split in ["val", "test"]:
+            labels, scores = predict_scores(model, loaders[split], device)
+            write_predictions(run_dir / f"predictions_final_{split}.csv", rows[split], labels, scores)
     print(f"saved_metrics={run_dir / 'metrics.json'}", flush=True)
     print(f"saved_model_dir={model_dir / 'best'}", flush=True)
 
